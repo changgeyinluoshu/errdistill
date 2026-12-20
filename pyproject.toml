@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "errdistill"
+version = "0.1.0"
+description = "Distill failing test/build logs into the lines that matter — for humans and AI agents."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+keywords = ["cli", "testing", "ci", "ai-agents", "token-optimization"]
+
+[project.scripts]
+errdistill = "errdistill:main"
+
+[tool.setuptools]
+py-modules = ["errdistill"]
