@@ -17,3 +17,9 @@ Read the distilled report first. It keeps failed cases, expected vs. actual
 diffs, the first error with its stack, and the run summary, each tagged with
 original line numbers. Only open the raw log around those line numbers if the
 distilled version is not enough to fix the failure.
+
+Supported formats are auto-detected: pytest, unittest, Jest, Node test
+runner, Go test, Cargo, tsc, Maven, GitHub Actions. Use `--context N` for
+more surrounding lines, `--json` for structured output. errdistill exits 0
+by default; do not rely on its exit code to judge test success unless you
+pass `--fail-on-error`.

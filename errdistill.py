@@ -16,7 +16,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
 TIMESTAMP_RE = re.compile(
@@ -30,6 +30,10 @@ FORMAT_HINTS = [
     ("go-test", [r"^--- FAIL:", r"^=== RUN\s", r"^FAIL\s+\S+\s+[\d.]+s"]),
     ("cargo", [r"running \d+ tests", r"^error\[E\d+\]", r"test result: (?:ok|FAILED)"]),
     ("github-actions", [r"^##\[error\]", r"^##\[group\]", r"Process completed with exit code"]),
+    ("unittest", [r"^Ran \d+ tests? in [\d.]+s", r"^(?:FAIL|ERROR): \S+ \(", r"^FAILED \((?:failures|errors)="]),
+    ("node-test", [r"^ℹ (?:tests|pass|fail) \d+", r"^✖ failing tests:", r"^[✔✖] "]),
+    ("tsc", [r"error TS\d+:", r"^Found \d+ errors?(?: in \d+ files?)?\.?$", r"^\S+\.tsx?\(\d+,\d+\): error"]),
+    ("maven", [r"^\[INFO\] BUILD (?:SUCCESS|FAILURE)", r"^\[ERROR\] ", r"Tests run: \d+, Failures: \d+"]),
 ]
 
 # Lines that mark a failure worth keeping, per format (generic = fallback).
@@ -39,6 +43,10 @@ FAILURE_RES = {
     "go-test": [r"^--- FAIL:", r"^\s*\S+\.go:\d+:", r"^panic:"],
     "cargo": [r"^error(?:\[E\d+\])?:", r"^test .* FAILED$", r"panicked at"],
     "github-actions": [r"^##\[error\]", r"\bError:", r"Process completed with exit code [1-9]"],
+    "unittest": [r"^(?:FAIL|ERROR): ", r"\.\.\. (?:FAIL|ERROR)$", r"AssertionError", r"^FAILED \("],
+    "node-test": [r"^✖ ", r"AssertionError", r"^\s+actual:", r"^\s+expected:"],
+    "tsc": [r"error TS\d+:", r"^\S+\.tsx?\(\d+,\d+\): error"],
+    "maven": [r"^\[ERROR\] ", r"Tests run: \d+, Failures: [1-9]", r"^\[INFO\] BUILD FAILURE", r"<<< (?:FAILURE|ERROR)!"],
     "generic": [
         r"\b(?:ERROR|Error|error|FATAL|Fatal|Exception|Traceback|panic|FAILED|FAIL)\b",
     ],
@@ -46,7 +54,9 @@ FAILURE_RES = {
 
 SUMMARY_RE = re.compile(
     r"(?:\d+\s+(?:passed|failed|skipped|errors?|warnings?)|"
-    r"Tests?:|Test Suites:|test result:|BUILD (?:FAILED|SUCCESS)|"
+    r"(?:^|\s)Tests?:\s|Test Suites:|test result:|BUILD (?:FAILED|FAILURE|SUCCESS)|"
+    r"Ran \d+ tests? in|^(?:FAILED|OK)(?: \(|$)|^ℹ (?:tests|pass|fail) \d+|"
+    r"Found \d+ errors?|Tests run: \d+, Failures: \d+|"
     r"^(?:FAIL|ok)\s+\S+\s+[\d.]+s|exit code)",
     re.IGNORECASE,
 )
@@ -69,6 +79,10 @@ class Distilled:
     failures: list[Block]
     first_error: Block | None
     summary: list[tuple[int, str]]
+
+    @property
+    def has_failures(self) -> bool:
+        return bool(self.failures)
 
     @property
     def kept_lines(self) -> int:
@@ -138,7 +152,7 @@ def extract(lines: list[str], fmt: str, context: int = 3, max_block: int = 40) -
     for i, line in enumerate(lines):
         if line.strip() and _is_failure_line(line, patterns):
             failure_idx.append(i)
-            keep.update(range(max(0, i - 1), min(len(lines), i + context + 1)))
+            keep.update(range(max(0, i - context), min(len(lines), i + context + 1)))
             j = i + 1
             while j < len(lines) and j <= i + 15 and (
                 STACK_RE.search(lines[j]) or lines[j].startswith((" ", "\t"))
@@ -165,10 +179,10 @@ def extract(lines: list[str], fmt: str, context: int = 3, max_block: int = 40) -
                if lines[n].strip()]
         first_error = Block(title="First error", lines=_fold_repeats(seg))
 
-    tail = lines[-20:]
+    tail = lines[-60:]
     summary = [
         (i + 1, line)
-        for i, line in enumerate(tail, start=max(0, len(lines) - 20))
+        for i, line in enumerate(tail, start=max(0, len(lines) - 60))
         if SUMMARY_RE.search(line) and not re.search(r"\bPASSED\b.*\[\s*\d+%\]", line)
     ]
     return Distilled(
@@ -219,7 +233,9 @@ def render_markdown(d: Distilled, max_lines: int) -> str:
         body += ["### 📊 Summary", "```"]
         body += [f"L{n}: {t}" for n, t in d.summary]
         body += ["```"]
-    if not d.failures:
+    if d.original_lines == 0:
+        body.append("No input received — pipe a log in, e.g. `pytest 2>&1 | errdistill`.")
+    elif not d.failures:
         body.append("No failures detected — the log looks clean. 🎉")
     out = head + body
     if len(out) > max_lines:
@@ -256,25 +272,39 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("file", nargs="?", help="log file (default: stdin)")
     ap.add_argument("--json", action="store_true", help="structured JSON output")
     ap.add_argument("--max-lines", type=int, default=200, help="output line budget")
+    ap.add_argument("--context", type=int, default=3,
+                    help="context lines kept around each failure (default: 3)")
+    ap.add_argument("--fail-on-error", action="store_true",
+                    help="exit 1 when failures are found (default: always exit 0, "
+                         "so pipelines are not broken)")
     ap.add_argument("--format", choices=[f for f, _ in FORMAT_HINTS] + ["generic"],
                     help="force log format instead of auto-detecting")
     ap.add_argument("--version", action="version", version=f"errdistill {__version__}")
     args = ap.parse_args(argv)
 
+    if args.context < 0:
+        ap.error("--context must be >= 0")
+    if args.max_lines < 1:
+        ap.error("--max-lines must be >= 1")
     if args.file:
-        with open(args.file, encoding="utf-8", errors="replace") as fh:
-            raw = fh.read()
+        try:
+            with open(args.file, encoding="utf-8", errors="replace") as fh:
+                raw = fh.read()
+        except OSError as exc:
+            print(f"errdistill: cannot read {args.file}: {exc.strerror or exc}",
+                  file=sys.stderr)
+            return 2
     else:
         raw = sys.stdin.read()
 
     lines = clean(raw)
     fmt = args.format or detect_format(lines)
-    distilled = extract(lines, fmt)
+    distilled = extract(lines, fmt, context=args.context)
     sys.stdout.write(
         render_json(distilled) if args.json
         else render_markdown(distilled, args.max_lines)
     )
-    return 0
+    return 1 if (args.fail_on_error and distilled.has_failures) else 0
 
 
 if __name__ == "__main__":
