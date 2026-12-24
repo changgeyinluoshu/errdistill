@@ -53,6 +53,8 @@ breaks your pipeline; `--fail-on-error` opts into a failing exit code.
 
 ## Demo
 
+![errdistill demo](assets/demo.gif)
+
 Real output on the bundled `examples/unittest.log` (generated locally with
 `python -m unittest`, 302 tests, 2 failures):
 
@@ -107,7 +109,8 @@ automatically instead of flooding its context window.
 
 - [x] Real-world example logs (unittest, node-test)
 - [x] Maven format
-- [ ] More real-world example logs (desensitized) + before/after demo GIF
+- [x] Before/after demo GIF
+- [ ] More real-world example logs (desensitized)
 - [ ] Gradle / Vitest / Playwright formats
 - [ ] Publish to PyPI (`pipx run errdistill` / `uvx errdistill`)
 - [ ] `--from-clipboard`
